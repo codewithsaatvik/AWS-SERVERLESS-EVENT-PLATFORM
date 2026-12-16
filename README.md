@@ -1,6 +1,6 @@
 # Serverless Event Management Platform
 
-[![CI](blob:https://gemini.google.com/a398c4e9-388b-4af8-9cf6-a914a1102c02)
+![Serverless Event Management Platform Architecture](assets/Gemini_Generated_Image_b630c8174eed09a3.png)
 
 A production-style, cloud-native backend on AWS for **event scheduling**, **capacity-safe registrations** and
 **automated reminders / notifications**. Python 3.12, AWS SAM, API Gateway (HTTP API), Lambda, DynamoDB,
