@@ -1,0 +1,23 @@
+{
+  "version": "2.0",
+  "routeKey": "PATCH /events/{event_id}",
+  "rawPath": "/events/REPLACE_WITH_EVENT_ID",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": {
+    "event_id": "REPLACE_WITH_EVENT_ID"
+  },
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "PATCH",
+      "path": "/events/REPLACE_WITH_EVENT_ID"
+    }
+  },
+  "body": "{\n  \"capacity\": 75,\n  \"title\": \"Serverless Meetup (bigger room)\"\n}",
+  "isBase64Encoded": false
+}

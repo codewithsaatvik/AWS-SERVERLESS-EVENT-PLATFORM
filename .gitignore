@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.aws-sam/
+samconfig.local.toml
+*.egg-info/
+.idea/
+.vscode/
+.DS_Store
+events/env.local.json

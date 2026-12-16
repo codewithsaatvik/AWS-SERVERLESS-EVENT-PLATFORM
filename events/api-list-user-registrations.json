@@ -1,0 +1,23 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /users/{user_id}/registrations",
+  "rawPath": "/users/user-123/registrations",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": {
+    "user_id": "user-123"
+  },
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "GET",
+      "path": "/users/user-123/registrations"
+    }
+  },
+  "body": null,
+  "isBase64Encoded": false
+}

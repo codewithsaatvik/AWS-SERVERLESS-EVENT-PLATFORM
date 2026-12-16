@@ -1,0 +1,25 @@
+{
+  "version": "2.0",
+  "routeKey": "GET /events/{event_id}/registrations",
+  "rawPath": "/events/REPLACE_WITH_EVENT_ID/registrations",
+  "rawQueryString": "status=CONFIRMED",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": {
+    "status": "CONFIRMED"
+  },
+  "pathParameters": {
+    "event_id": "REPLACE_WITH_EVENT_ID"
+  },
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "GET",
+      "path": "/events/REPLACE_WITH_EVENT_ID/registrations"
+    }
+  },
+  "body": null,
+  "isBase64Encoded": false
+}

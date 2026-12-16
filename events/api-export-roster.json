@@ -1,0 +1,23 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /events/{event_id}/exports",
+  "rawPath": "/events/REPLACE_WITH_EVENT_ID/exports",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": {
+    "event_id": "REPLACE_WITH_EVENT_ID"
+  },
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "POST",
+      "path": "/events/REPLACE_WITH_EVENT_ID/exports"
+    }
+  },
+  "body": "{\n  \"format\": \"csv\",\n  \"include_cancelled\": false\n}",
+  "isBase64Encoded": false
+}

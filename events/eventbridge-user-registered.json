@@ -1,0 +1,28 @@
+{
+  "version": "0",
+  "id": "6a7e8feb-b491-4cf7-a9f1-bf3703467718",
+  "detail-type": "UserRegistered",
+  "source": "eventplatform.events",
+  "account": "123456789012",
+  "time": "2027-03-01T09:30:00Z",
+  "region": "us-east-1",
+  "resources": [],
+  "detail": {
+    "schema_version": "1.0",
+    "environment": "dev",
+    "occurred_at": "2027-03-01T09:30:00Z",
+    "event_id": "REPLACE_WITH_EVENT_ID",
+    "title": "Serverless Meetup",
+    "start_time": "2027-03-20T10:00:00Z",
+    "end_time": "2027-03-20T13:00:00Z",
+    "timezone": "Asia/Kolkata",
+    "capacity": 50,
+    "confirmed_count": 1,
+    "status": "SCHEDULED",
+    "user_id": "user-123",
+    "name": "Asha Verma",
+    "email": "asha@example.com",
+    "registered_at": "2027-03-01T09:30:00Z",
+    "cancelled_at": null
+  }
+}

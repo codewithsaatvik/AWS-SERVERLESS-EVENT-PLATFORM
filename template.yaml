@@ -1,0 +1,667 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Serverless Event Management Platform - event scheduling, capacity-safe registrations
+  and automated reminders (API Gateway, Lambda, DynamoDB, EventBridge, SNS, S3, CloudWatch).
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: Deployment environment (prod enables PITR + deletion protection).
+  AppName:
+    Type: String
+    Default: event-platform
+    AllowedPattern: '^[a-z][a-z0-9-]{2,24}$'
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
+  ReminderWindowHours:
+    Type: Number
+    Default: 24
+    MinValue: 1
+    MaxValue: 168
+    Description: Send one reminder when an event starts within this many hours.
+  ReminderSchedule:
+    Type: String
+    Default: rate(15 minutes)
+    Description: EventBridge Scheduler expression that runs the reminder Lambda.
+  NotificationEmail:
+    Type: String
+    Default: ''
+    Description: Optional email subscribed to the notifications topic (needs confirmation).
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Optional email subscribed to the CloudWatch alarm topic.
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+  HasNotificationEmail: !Not [!Equals [!Ref NotificationEmail, '']]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    CodeUri: src/
+    Timeout: 15
+    MemorySize: 256
+    Tracing: Active
+    Environment:
+      Variables:
+        ENVIRONMENT: !Ref Environment
+        LOG_LEVEL: !Ref LogLevel
+        TABLE_NAME: !Ref EventsTable
+        EVENT_BUS_NAME: !Ref EventBus
+        TOPIC_ARN: !Ref NotificationTopic
+        EXPORT_BUCKET: !Ref ExportBucket
+        REMINDER_WINDOW_HOURS: !Ref ReminderWindowHours
+        EXPORT_URL_TTL_SECONDS: '900'
+
+Resources:
+  # ------------------------------------------------------------------ Data
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AppName}-${Environment}-events'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+        - {AttributeName: gsi1pk, AttributeType: S}
+        - {AttributeName: gsi1sk, AttributeType: S}
+        - {AttributeName: gsi2pk, AttributeType: S}
+        - {AttributeName: gsi2sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: gsi1
+          KeySchema:
+            - {AttributeName: gsi1pk, KeyType: HASH}
+            - {AttributeName: gsi1sk, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+        - IndexName: gsi2
+          KeySchema:
+            - {AttributeName: gsi2pk, KeyType: HASH}
+            - {AttributeName: gsi2sk, KeyType: RANGE}
+          Projection: {ProjectionType: ALL}
+      SSESpecification: {SSEEnabled: true}
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProd, true, false]
+      DeletionProtectionEnabled: !If [IsProd, true, false]
+
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-rosters
+            Status: Enabled
+            ExpirationInDays: 30
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}
+
+  ExportBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ExportBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt ExportBucket.Arn
+              - !Sub '${ExportBucket.Arn}/*'
+            Condition:
+              Bool: {aws:SecureTransport: 'false'}
+
+  # ------------------------------------------------------------ Messaging
+  EventBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: !Sub '${AppName}-${Environment}'
+
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AppName}-${Environment}-notifications'
+      DisplayName: Event Platform Notifications
+      KmsMasterKeyId: alias/aws/sns
+
+  NotificationEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasNotificationEmail
+    Properties:
+      TopicArn: !Ref NotificationTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  NotificationDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${AppName}-${Environment}-notification-dlq'
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  NotificationDLQPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref NotificationDLQ]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowEventBridgeRulesOnThisBus
+            Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt NotificationDLQ.Arn
+            Condition:
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/${EventBus}/*'
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${AppName}-${Environment}-alarms'
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  # ------------------------------------------------------------------ API
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Environment
+      Description: !Sub 'Event platform API (${Environment})'
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: [GET, POST, PATCH, DELETE, OPTIONS]
+        AllowHeaders: [Content-Type, Authorization]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 100
+        ThrottlingRateLimit: 50
+        DetailedMetricsEnabled: true
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","requestTime":"$context.requestTime","routeKey":"$context.routeKey","status":"$context.status","latencyMs":"$context.responseLatency","integrationError":"$context.integrationErrorMessage"}'
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/vendedlogs/${AppName}-${Environment}-api'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ------------------------------------------------- Event scheduling API
+  CreateEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-create-event'
+      Description: POST /events
+      Handler: handlers.events.create_event
+      LoggingConfig: {LogGroup: !Ref CreateEventLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - {Effect: Allow, Action: [dynamodb:PutItem], Resource: !GetAtt EventsTable.Arn}
+            - {Effect: Allow, Action: [events:PutEvents], Resource: !GetAtt EventBus.Arn}
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: /events}
+  CreateEventLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-create-event'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ListEventsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-list-events'
+      Description: GET /events
+      Handler: handlers.events.list_events
+      LoggingConfig: {LogGroup: !Ref ListEventsLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:Query]
+              Resource: !Sub '${EventsTable.Arn}/index/gsi1'
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: /events}
+  ListEventsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-list-events'
+      RetentionInDays: !Ref LogRetentionDays
+
+  GetEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-get-event'
+      Description: GET /events/{event_id}
+      Handler: handlers.events.get_event
+      LoggingConfig: {LogGroup: !Ref GetEventLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - {Effect: Allow, Action: [dynamodb:GetItem], Resource: !GetAtt EventsTable.Arn}
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: '/events/{event_id}'}
+  GetEventLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-get-event'
+      RetentionInDays: !Ref LogRetentionDays
+
+  UpdateEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-update-event'
+      Description: PATCH /events/{event_id}
+      Handler: handlers.events.update_event
+      LoggingConfig: {LogGroup: !Ref UpdateEventLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt EventsTable.Arn
+            - {Effect: Allow, Action: [events:PutEvents], Resource: !GetAtt EventBus.Arn}
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: PATCH, Path: '/events/{event_id}'}
+  UpdateEventLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-update-event'
+      RetentionInDays: !Ref LogRetentionDays
+
+  CancelEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-cancel-event'
+      Description: DELETE /events/{event_id} (cancels the event)
+      Handler: handlers.events.cancel_event
+      LoggingConfig: {LogGroup: !Ref CancelEventLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt EventsTable.Arn
+            - {Effect: Allow, Action: [events:PutEvents], Resource: !GetAtt EventBus.Arn}
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: DELETE, Path: '/events/{event_id}'}
+  CancelEventLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-cancel-event'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ---------------------------------------------------- Registrations API
+  RegisterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-register'
+      Description: POST /events/{event_id}/registrations (atomic seat claim)
+      Handler: handlers.registrations.register
+      LoggingConfig: {LogGroup: !Ref RegisterLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+              Resource: !GetAtt EventsTable.Arn
+            - {Effect: Allow, Action: [events:PutEvents], Resource: !GetAtt EventBus.Arn}
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: '/events/{event_id}/registrations'}
+  RegisterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-register'
+      RetentionInDays: !Ref LogRetentionDays
+
+  CancelRegistrationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-cancel-registration'
+      Description: DELETE /events/{event_id}/registrations/{user_id} (atomic seat release)
+      Handler: handlers.registrations.cancel_registration
+      LoggingConfig: {LogGroup: !Ref CancelRegistrationLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt EventsTable.Arn
+            - {Effect: Allow, Action: [events:PutEvents], Resource: !GetAtt EventBus.Arn}
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: DELETE
+            Path: '/events/{event_id}/registrations/{user_id}'
+  CancelRegistrationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-cancel-registration'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ListEventRegistrationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-list-registrations'
+      Description: GET /events/{event_id}/registrations (organizers)
+      Handler: handlers.registrations.list_event_registrations
+      LoggingConfig: {LogGroup: !Ref ListEventRegistrationsLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: !GetAtt EventsTable.Arn
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: '/events/{event_id}/registrations'}
+  ListEventRegistrationsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-list-registrations'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ListUserRegistrationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-list-user-registrations'
+      Description: GET /users/{user_id}/registrations
+      Handler: handlers.registrations.list_user_registrations
+      LoggingConfig: {LogGroup: !Ref ListUserRegistrationsLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - {Effect: Allow, Action: [dynamodb:BatchGetItem], Resource: !GetAtt EventsTable.Arn}
+            - Effect: Allow
+              Action: [dynamodb:Query]
+              Resource: !Sub '${EventsTable.Arn}/index/gsi2'
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: '/users/{user_id}/registrations'}
+  ListUserRegistrationsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-list-user-registrations'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ------------------------------------------------------- Roster export
+  ExportRosterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-export-roster'
+      Description: 'POST /events/{event_id}/exports, or direct invoke with an event_id payload'
+      Handler: handlers.export.export_roster
+      Timeout: 60
+      LoggingConfig: {LogGroup: !Ref ExportRosterLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: !GetAtt EventsTable.Arn
+            - Effect: Allow
+              Action: [s3:PutObject, s3:GetObject]
+              Resource: !Sub '${ExportBucket.Arn}/rosters/*'
+      Events:
+        Api:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: '/events/{event_id}/exports'}
+  ExportRosterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-export-roster'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # ------------------------------------------- Event-driven: reminders etc.
+  SendRemindersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-send-reminders'
+      Description: Scheduled - publishes reminders for events starting soon
+      Handler: handlers.reminders.send_reminders
+      Timeout: 120
+      ReservedConcurrentExecutions: 1
+      LoggingConfig: {LogGroup: !Ref SendRemindersLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action: [dynamodb:Query]
+              Resource:
+                - !GetAtt EventsTable.Arn
+                - !Sub '${EventsTable.Arn}/index/gsi1'
+            - {Effect: Allow, Action: [dynamodb:UpdateItem], Resource: !GetAtt EventsTable.Arn}
+            - {Effect: Allow, Action: [sns:Publish], Resource: !Ref NotificationTopic}
+      Events:
+        ReminderSchedule:
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub '${AppName}-${Environment}-send-reminders'
+            Description: Triggers the reminder workflow
+            ScheduleExpression: !Ref ReminderSchedule
+            State: ENABLED
+            Input: '{"source": "eventbridge-scheduler"}'
+  SendRemindersLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-send-reminders'
+      RetentionInDays: !Ref LogRetentionDays
+
+  ProcessNotificationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AppName}-${Environment}-process-notification'
+      Description: EventBridge target - domain events to SNS notifications
+      Handler: handlers.notifications.process_domain_event
+      Timeout: 60
+      LoggingConfig: {LogGroup: !Ref ProcessNotificationLogGroup}
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - {Effect: Allow, Action: [dynamodb:Query], Resource: !GetAtt EventsTable.Arn}
+            - {Effect: Allow, Action: [sns:Publish], Resource: !Ref NotificationTopic}
+      Events:
+        DomainEvents:
+          Type: EventBridgeRule
+          Properties:
+            EventBusName: !Ref EventBus
+            Pattern:
+              source: [eventplatform.events]
+              detail-type: [UserRegistered, RegistrationCanceled, EventCanceled]
+            RetryPolicy:
+              MaximumRetryAttempts: 3
+              MaximumEventAgeInSeconds: 3600
+            DeadLetterConfig:
+              Arn: !GetAtt NotificationDLQ.Arn
+  ProcessNotificationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AppName}-${Environment}-process-notification'
+      RetentionInDays: !Ref LogRetentionDays
+
+  # --------------------------------------------------------------- Alarms
+  ApiServerErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AppName}-${Environment}-api-5xx'
+      AlarmDescription: API Gateway returned 5xx responses
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - {Name: ApiId, Value: !Ref HttpApi}
+        - {Name: Stage, Value: !Ref Environment}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  RegisterErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AppName}-${Environment}-register-errors'
+      AlarmDescription: Registration Lambda is failing
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref RegisterFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  ReminderErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AppName}-${Environment}-reminder-errors'
+      AlarmDescription: Reminder Lambda is failing
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref SendRemindersFunction}]
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  NotificationErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AppName}-${Environment}-notification-errors'
+      AlarmDescription: Notification Lambda is failing
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref ProcessNotificationFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  NotificationDLQDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AppName}-${Environment}-notification-dlq'
+      AlarmDescription: Domain events could not be delivered to the notification Lambda
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt NotificationDLQ.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  DynamoThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AppName}-${Environment}-dynamodb-throttles'
+      AlarmDescription: DynamoDB read/write throttling
+      Metrics:
+        - Id: throttles
+          Expression: reads + writes
+          Label: Throttle events
+          ReturnData: true
+        - Id: reads
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: ReadThrottleEvents
+              Dimensions: [{Name: TableName, Value: !Ref EventsTable}]
+            Period: 300
+            Stat: Sum
+        - Id: writes
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: WriteThrottleEvents
+              Dimensions: [{Name: TableName, Value: !Ref EventsTable}]
+            Period: 300
+            Stat: Sum
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the HTTP API
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+  EventsTableName:
+    Description: DynamoDB table name
+    Value: !Ref EventsTable
+  ExportBucketName:
+    Description: S3 bucket holding exported rosters
+    Value: !Ref ExportBucket
+  EventBusName:
+    Description: Custom EventBridge bus for domain events
+    Value: !Ref EventBus
+  NotificationTopicArn:
+    Description: SNS topic receiving confirmations, cancellations and reminders
+    Value: !Ref NotificationTopic
+  AlarmTopicArn:
+    Description: SNS topic receiving CloudWatch alarms
+    Value: !Ref AlarmTopic
+  NotificationDLQUrl:
+    Description: Dead-letter queue for undeliverable domain events
+    Value: !Ref NotificationDLQ

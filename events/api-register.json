@@ -1,0 +1,23 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /events/{event_id}/registrations",
+  "rawPath": "/events/REPLACE_WITH_EVENT_ID/registrations",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": {
+    "event_id": "REPLACE_WITH_EVENT_ID"
+  },
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "POST",
+      "path": "/events/REPLACE_WITH_EVENT_ID/registrations"
+    }
+  },
+  "body": "{\n  \"user_id\": \"user-123\",\n  \"name\": \"Asha Verma\",\n  \"email\": \"asha@example.com\"\n}",
+  "isBase64Encoded": false
+}

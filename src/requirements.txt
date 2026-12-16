@@ -1,0 +1,2 @@
+# boto3/botocore are provided by the python3.12 Lambda runtime.
+# Add third-party runtime dependencies here; `sam build` installs them into the package.

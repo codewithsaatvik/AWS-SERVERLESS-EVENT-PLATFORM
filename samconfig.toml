@@ -1,0 +1,33 @@
+# Example SAM CLI configuration. Copy to samconfig.local.toml (git-ignored) to customise.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "event-platform-dev"
+region = "us-east-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+fail_on_empty_changeset = false
+parameter_overrides = "Environment=dev LogLevel=DEBUG NotificationEmail=\"\" AlarmEmail=\"\""
+
+[default.local_invoke.parameters]
+env_vars = "events/env.json"
+
+[prod.global.parameters]
+stack_name = "event-platform-prod"
+region = "us-east-1"
+
+[prod.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+parameter_overrides = "Environment=prod LogLevel=INFO LogRetentionDays=90"

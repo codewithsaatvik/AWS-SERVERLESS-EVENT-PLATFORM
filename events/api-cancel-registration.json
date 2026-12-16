@@ -1,0 +1,24 @@
+{
+  "version": "2.0",
+  "routeKey": "DELETE /events/{event_id}/registrations/{user_id}",
+  "rawPath": "/events/REPLACE_WITH_EVENT_ID/registrations/user-123",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": {
+    "event_id": "REPLACE_WITH_EVENT_ID",
+    "user_id": "user-123"
+  },
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "DELETE",
+      "path": "/events/REPLACE_WITH_EVENT_ID/registrations/user-123"
+    }
+  },
+  "body": null,
+  "isBase64Encoded": false
+}

@@ -1,0 +1,21 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /events",
+  "rawPath": "/events",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "queryStringParameters": null,
+  "pathParameters": null,
+  "requestContext": {
+    "requestId": "local-test-1",
+    "stage": "dev",
+    "http": {
+      "method": "POST",
+      "path": "/events"
+    }
+  },
+  "body": "{\n  \"title\": \"Serverless Meetup\",\n  \"description\": \"Talks, demos and pizza\",\n  \"start_time\": \"2027-03-20T10:00:00Z\",\n  \"end_time\": \"2027-03-20T13:00:00Z\",\n  \"timezone\": \"Asia/Kolkata\",\n  \"capacity\": 50\n}",
+  "isBase64Encoded": false
+}
