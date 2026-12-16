@@ -353,4 +353,4 @@ deleting that stack. CloudWatch log groups are part of the stack and are removed
 
 ## License
 
-MIT – add your own `LICENSE` file before publishing.
+MIT License. See [LICENSE](LICENSE) for details.
